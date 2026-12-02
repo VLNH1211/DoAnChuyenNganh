@@ -267,4 +267,88 @@ public class SecurityTests : IClassFixture<CustomWebApplicationFactory>
         // Header Server không được phép tiết lộ phiên bản/công nghệ
         Assert.False(response.Headers.Contains("Server"), "Header Server vẫn còn tồn tại (tiết lộ công nghệ Kestrel)");
     }
+
+    // =========================================================================
+    // TEST CASE 9: OWASP API3:2023 - List nhiều món kèm giá giả mạo (UnitPrice = 1.000đ)
+    // Hệ thống phải từ chối giá giả, thanh toán đúng giá thật DB (11.000.000đ) và ghi log Critical
+    // =========================================================================
+    [Fact]
+    public async Task Test9_MultiItemOrderList_WithTamperedUnitPrice_ChargesRealDatabasePrices()
+    {
+        // Arrange: Customer 1 gửi list 2 món (2 * 3tr + 1 * 5tr = 11.000.000đ) nhưng cố tình sửa giá thành 1.000đ
+        var token = GenerateToken(10, "customer1", new[] { "KhachHang" });
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var tamperedPayload = new CreateOrderDto
+        {
+            CustomerName = "Khách Hàng Test Giá Thật",
+            PhoneNumber = "0909888777",
+            ShippingAddress = "475A Điện Biên Phủ, TP.HCM",
+            TotalAmount = 2000m,
+            Items = new List<CreateOrderItemRequestDto>
+            {
+                new CreateOrderItemRequestDto { ProductId = 1, Quantity = 2, UnitPrice = 1000m },
+                new CreateOrderItemRequestDto { ProductId = 2, Quantity = 1, UnitPrice = 1000m }
+            }
+        };
+
+        // Act
+        var response = await _client.PostAsJsonAsync("/api/orders", tamperedPayload);
+
+        // Assert
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(json.GetProperty("tamperingDetected").GetBoolean());
+        Assert.Equal(11000000m, json.GetProperty("realDatabaseTotal").GetDecimal());
+        Assert.Equal(11000000m, json.GetProperty("chargedTotal").GetDecimal());
+
+        var orderItems = json.GetProperty("order").GetProperty("items");
+        Assert.Equal(2, orderItems.GetArrayLength());
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tamperLog = await db.SecurityLogs.FirstOrDefaultAsync(l => l.IncidentType == "PRICE_TAMPERING_BLOCKED" && l.UserId == 10);
+        Assert.NotNull(tamperLog);
+        Assert.Equal("Critical", tamperLog.Severity);
+    }
+
+    // =========================================================================
+    // TEST CASE 10: Kiểm chứng mô hình Trước / Sau (Before/After Lab Switch) trên BOLA
+    // Khi tắt EnableBolaDefense (Before) -> trả 200 OK; khi bật lại (After) -> chặn 403 Forbidden
+    // =========================================================================
+    [Fact]
+    public async Task Test10_BeforeAfterLabSwitches_TogglesBolaDefenseSafely()
+    {
+        var adminToken = GenerateToken(50, "admin_tester", new[] { "Admin" });
+        var attackerToken = GenerateToken(10, "customer1", new[] { "KhachHang" });
+
+        using var adminClient = _factory.CreateClient();
+        adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        using var attackerClient = _factory.CreateClient();
+        attackerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", attackerToken);
+
+        try
+        {
+            // 1. BEFORE: Admin tắt BOLA defense qua API
+            var disableRes = await adminClient.PutAsJsonAsync("/api/admin/security-switches", new { enableBolaDefense = false });
+            Assert.Equal(HttpStatusCode.OK, disableRes.StatusCode);
+
+            var beforeRes = await attackerClient.GetAsync("/api/orders/999");
+            Assert.Equal(HttpStatusCode.OK, beforeRes.StatusCode);
+
+            // 2. AFTER: Admin bật lại BOLA defense qua API
+            var enableRes = await adminClient.PutAsJsonAsync("/api/admin/security-switches", new { enableBolaDefense = true });
+            Assert.Equal(HttpStatusCode.OK, enableRes.StatusCode);
+
+            var afterRes = await attackerClient.GetAsync("/api/orders/999");
+            Assert.Equal(HttpStatusCode.Forbidden, afterRes.StatusCode);
+        }
+        finally
+        {
+            // Khôi phục toàn bộ phòng thủ mặc định
+            await adminClient.PostAsync("/api/admin/security-switches/preset?enabled=true", null);
+        }
+    }
 }

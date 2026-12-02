@@ -121,6 +121,21 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             context.SaveChanges();
             context.UserRoles.Add(new UserRole { UserId = staff.Id, RoleId = staffRole.Id });
 
+            // Admin (Quản trị viên phục vụ test Security Switches Before/After)
+            var adminUser = new User
+            {
+                Id = 50,
+                Username = "admin_tester",
+                Email = "admin_test@test.com",
+                FullName = "Quản Trị Viên Kiểm Thử",
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword("TestPass123!"),
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow
+            };
+            context.Users.Add(adminUser);
+            context.SaveChanges();
+            context.UserRoles.Add(new UserRole { UserId = adminUser.Id, RoleId = adminRole.Id });
+
             // Sản phẩm mẫu
             var product = new Product
             {
@@ -133,7 +148,18 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
                 CategoryId = 1,
                 CreatedAt = DateTime.UtcNow
             };
-            context.Products.Add(product);
+            var product2 = new Product
+            {
+                Id = 2,
+                Name = "Bàn phím cơ ASUS ROG Azoth",
+                Brand = "ASUS ROG",
+                Price = 5000000m,
+                Stock = 50,
+                Description = "Bàn phím cơ không dây cao cấp",
+                CategoryId = 1,
+                CreatedAt = DateTime.UtcNow
+            };
+            context.Products.AddRange(product, product2);
             context.SaveChanges();
 
             // Đơn hàng mẫu của Customer 2 (Đơn #999)

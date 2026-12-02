@@ -9,6 +9,11 @@ public class CreateOrderItemRequestDto
 
     [Range(1, 100, ErrorMessage = "Số lượng mua mỗi món phải từ 1 đến 100 sản phẩm.")]
     public int Quantity { get; set; }
+
+    /// <summary>
+    /// Trường tùy chọn để mô phỏng tấn công Price Tampering (chỉ có tác dụng khi tắt EnablePriceIntegrity ở Lab Mode)
+    /// </summary>
+    public decimal? UnitPrice { get; set; }
 }
 
 public class CreateOrderDto
@@ -28,6 +33,11 @@ public class CreateOrderDto
 
     [MaxLength(500)]
     public string? Notes { get; set; }
+
+    /// <summary>
+    /// Trường tùy chọn để mô phỏng tấn công sửa tổng tiền (bị hệ thống bỏ qua khi bật phòng thủ)
+    /// </summary>
+    public decimal? TotalAmount { get; set; }
 
     [Required(ErrorMessage = "Giỏ hàng không được để trống.")]
     [MinLength(1, ErrorMessage = "Phải có ít nhất 1 sản phẩm công nghệ trong đơn hàng.")]

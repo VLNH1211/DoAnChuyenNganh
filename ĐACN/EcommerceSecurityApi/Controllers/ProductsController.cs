@@ -248,7 +248,7 @@ public class ProductsController : ControllerBase
     /// (Nhân viên hoặc Khách hàng bấm Xóa sẽ lập tức bị chặn bằng mã 403 Forbidden)
     /// </summary>
     [HttpDelete("{id}")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Policy = "AdminBflaPolicy")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

@@ -16,12 +16,18 @@ public class AdminController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ISecurityLogService _securityLogService;
+    private readonly ISecurityDefenseConfig _defenseConfig;
     private readonly ILogger<AdminController> _logger;
 
-    public AdminController(AppDbContext context, ISecurityLogService securityLogService, ILogger<AdminController> logger)
+    public AdminController(
+        AppDbContext context,
+        ISecurityLogService securityLogService,
+        ISecurityDefenseConfig defenseConfig,
+        ILogger<AdminController> logger)
     {
         _context = context;
         _securityLogService = securityLogService;
+        _defenseConfig = defenseConfig;
         _logger = logger;
     }
 
@@ -258,5 +264,72 @@ public class AdminController : ControllerBase
         _context.SecurityLogs.RemoveRange(_context.SecurityLogs);
         await _context.SaveChangesAsync();
         return Ok(new { success = true, message = "Đã làm sạch toàn bộ nhật ký an ninh hệ thống." });
+    }
+
+    /// <summary>
+    /// Lấy trạng thái các công tắc phòng thủ (Demo Trước/Sau - Before/After Lab Mode)
+    /// </summary>
+    [HttpGet("security-switches")]
+    [ProducesResponseType(typeof(SecurityDefenseSnapshot), StatusCodes.Status200OK)]
+    public IActionResult GetSecuritySwitches()
+    {
+        return Ok(_defenseConfig.GetSnapshot());
+    }
+
+    /// <summary>
+    /// Cập nhật từng công tắc phòng thủ theo yêu cầu của Admin trên giao diện SOC
+    /// </summary>
+    [HttpPut("security-switches")]
+    [ProducesResponseType(typeof(SecurityDefenseSnapshot), StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateSecuritySwitches([FromBody] SecurityDefenseUpdateDto request)
+    {
+        _defenseConfig.ApplyUpdate(request);
+        var snapshot = _defenseConfig.GetSnapshot();
+
+        await _securityLogService.LogIncidentAsync(
+            incidentType: "SECURITY_POLICY_CHANGED",
+            severity: "Warning",
+            description: $"Quản trị viên '{User.Identity?.Name}' đã thay đổi cấu hình phòng thủ Demo Lab (BOLA={snapshot.EnableBolaDefense}, TokenBlacklist={snapshot.EnableTokenRevocation}, ActiveUser={snapshot.EnableActiveUserCheck}, RateLimit={snapshot.EnableRateLimiting}, PriceIntegrity={snapshot.EnablePriceIntegrity}, BFLA={snapshot.EnableBflaDefense}, Headers={snapshot.EnableSecurityHeaders}).",
+            targetResource: "PUT /api/admin/security-switches",
+            username: User.Identity?.Name,
+            ipAddress: ClientInfoHelper.GetClientIpAddress(HttpContext)
+        );
+
+        return Ok(new
+        {
+            success = true,
+            message = "Đã cập nhật trạng thái các chốt chặn phòng thủ thành công.",
+            switches = snapshot
+        });
+    }
+
+    /// <summary>
+    /// Bật hoặc Tắt đồng loạt toàn bộ cơ chế phòng thủ (All ON = AFTER, All OFF = BEFORE)
+    /// </summary>
+    [HttpPost("security-switches/preset")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SetAllSecuritySwitches([FromQuery] bool enabled = true)
+    {
+        _defenseConfig.SetAll(enabled);
+        var snapshot = _defenseConfig.GetSnapshot();
+
+        await _securityLogService.LogIncidentAsync(
+            incidentType: "SECURITY_POLICY_CHANGED",
+            severity: enabled ? "Info" : "Warning",
+            description: $"Quản trị viên '{User.Identity?.Name}' đã chuyển toàn bộ hệ thống sang chế độ {(enabled ? "AN TOÀN (BẬT TOÀN BỘ PHÒNG THỦ - AFTER)" : "LỖ HỔNG (TẮT PHÒNG THỦ - BEFORE)")}.",
+            targetResource: $"POST /api/admin/security-switches/preset?enabled={enabled}",
+            username: User.Identity?.Name,
+            ipAddress: ClientInfoHelper.GetClientIpAddress(HttpContext)
+        );
+
+        return Ok(new
+        {
+            success = true,
+            mode = enabled ? "AFTER_SECURE" : "BEFORE_VULNERABLE",
+            message = enabled
+                ? "🛡️ Đã BẬT toàn bộ 7 lớp phòng thủ OWASP (Chế độ AN TOÀN - AFTER)."
+                : "⚠️ Đã TẮT các chốt chặn phòng thủ để mô phỏng lỗ hổng (Chế độ LỖ HỔNG - BEFORE).",
+            switches = snapshot
+        });
     }
 }

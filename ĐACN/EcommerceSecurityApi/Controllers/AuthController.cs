@@ -161,9 +161,9 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// API Kiểm tra phân quyền: Chỉ Quản trị viên (Admin) mới có quyền truy cập
+    /// API Kiểm tra phân quyền: Chỉ Quản trị viên (Admin) mới có quyền truy cập (hỗ trợ bật/tắt BFLA Lab)
     /// </summary>
-    [Authorize(Roles = "Admin")]
+    [Authorize(Policy = "AdminBflaPolicy")]
     [HttpGet("admin-only")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

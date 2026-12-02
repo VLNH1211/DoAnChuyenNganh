@@ -6,6 +6,7 @@ using EcommerceSecurityApi.Helpers;
 using EcommerceSecurityApi.Middlewares;
 using EcommerceSecurityApi.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -44,6 +45,8 @@ builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<ISecurityLogService, SecurityLogService>();
 builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<ITokenBlacklistService, TokenBlacklistService>();
+builder.Services.AddSingleton<ISecurityDefenseConfig, SecurityDefenseConfig>();
+builder.Services.AddSingleton<IAuthorizationHandler, ConfigurableAdminBflaHandler>();
 
 // Đăng ký Global Exception Handler (ASP.NET Core 8.0)
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -139,8 +142,12 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
-// 4. Cấu hình Phân quyền (Authorization)
-builder.Services.AddAuthorization();
+// 4. Cấu hình Phân quyền (Authorization + Policy BFLA động phục vụ Demo Trước/Sau)
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("AdminBflaPolicy", policy =>
+        policy.Requirements.Add(new ConfigurableAdminBflaRequirement()));
+});
 
 // 4.1 Cấu hình Chống Brute-force & Spam API bằng Rate Limiting (OWASP API4:2023)
 builder.Services.AddRateLimiter(options =>
@@ -150,6 +157,12 @@ builder.Services.AddRateLimiter(options =>
     // Policy "LoginLimit": Tối đa 5 requests / 60s theo IP client cho POST /api/auth/login
     options.AddPolicy("LoginLimit", httpContext =>
     {
+        var defenseConfig = httpContext.RequestServices.GetRequiredService<ISecurityDefenseConfig>();
+        if (!defenseConfig.EnableRateLimiting)
+        {
+            return RateLimitPartition.GetNoLimiter("lab_login_unlimited");
+        }
+
         var clientIp = ClientInfoHelper.GetClientIpAddress(httpContext);
         return RateLimitPartition.GetFixedWindowLimiter(
             partitionKey: $"login_{clientIp}",
@@ -164,6 +177,12 @@ builder.Services.AddRateLimiter(options =>
     // Policy "OrderLimit": Tối đa 10 requests / 60s theo User ID hoặc IP cho POST /api/orders
     options.AddPolicy("OrderLimit", httpContext =>
     {
+        var defenseConfig = httpContext.RequestServices.GetRequiredService<ISecurityDefenseConfig>();
+        if (!defenseConfig.EnableRateLimiting)
+        {
+            return RateLimitPartition.GetNoLimiter("lab_order_unlimited");
+        }
+
         var userId = httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         var partitionKey = !string.IsNullOrEmpty(userId)
             ? $"order_user_{userId}"
@@ -185,6 +204,12 @@ builder.Services.AddRateLimiter(options =>
         if (httpContext.Request.Path.Equals("/health", StringComparison.OrdinalIgnoreCase))
         {
             return RateLimitPartition.GetNoLimiter("health_check");
+        }
+
+        var defenseConfig = httpContext.RequestServices.GetRequiredService<ISecurityDefenseConfig>();
+        if (!defenseConfig.EnableRateLimiting)
+        {
+            return RateLimitPartition.GetNoLimiter("lab_global_unlimited");
         }
 
         var clientIp = ClientInfoHelper.GetClientIpAddress(httpContext);

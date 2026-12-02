@@ -2,6 +2,7 @@ using System.Security.Claims;
 using EcommerceSecurityApi.Data;
 using EcommerceSecurityApi.DTOs.Orders;
 using EcommerceSecurityApi.Entities;
+using EcommerceSecurityApi.Helpers;
 using EcommerceSecurityApi.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,12 +18,18 @@ public class OrdersController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly ISecurityLogService _securityLogService;
+    private readonly ISecurityDefenseConfig _defenseConfig;
     private readonly ILogger<OrdersController> _logger;
 
-    public OrdersController(AppDbContext context, ISecurityLogService securityLogService, ILogger<OrdersController> logger)
+    public OrdersController(
+        AppDbContext context,
+        ISecurityLogService securityLogService,
+        ISecurityDefenseConfig defenseConfig,
+        ILogger<OrdersController> logger)
     {
         _context = context;
         _securityLogService = securityLogService;
+        _defenseConfig = defenseConfig;
         _logger = logger;
     }
 
@@ -71,7 +78,8 @@ public class OrdersController : ControllerBase
             .Select(g => new
             {
                 ProductId = g.Key,
-                TotalQuantity = g.Sum(x => x.Quantity)
+                TotalQuantity = g.Sum(x => x.Quantity),
+                ClientUnitPrice = g.Select(x => x.UnitPrice).FirstOrDefault(p => p.HasValue)
             })
             .ToList();
 
@@ -93,6 +101,9 @@ public class OrdersController : ControllerBase
         try
         {
             decimal totalAmount = 0;
+            decimal realTotalAmount = 0;
+            bool priceTamperDetected = false;
+            var tamperedDetails = new List<string>();
             var orderItems = new List<OrderItem>();
 
             foreach (var item in aggregatedItems)
@@ -108,19 +119,45 @@ public class OrdersController : ControllerBase
                     });
                 }
 
-                // Trừ tồn kho từ giá trị niêm yết
+                // Trừ tồn kho
                 product.Stock -= item.TotalQuantity;
 
-                var itemTotalPrice = product.Price * item.TotalQuantity;
+                var realItemTotal = product.Price * item.TotalQuantity;
+                realTotalAmount += realItemTotal;
+
+                // Phát hiện dấu hiệu thao túng giá nếu Client gửi kèm UnitPrice sai lệch
+                if (item.ClientUnitPrice.HasValue && item.ClientUnitPrice.Value != product.Price)
+                {
+                    priceTamperDetected = true;
+                    tamperedDetails.Add($"{product.Name}: Client gửi {item.ClientUnitPrice.Value:N0}đ (Giá thật DB: {product.Price:N0}đ)");
+                }
+
+                // BẬT phòng thủ API3 (AFTER): Bắt buộc dùng giá thật từ DB, bỏ qua giá Client gửi lên
+                // TẮT phòng thủ (BEFORE Lab Mode): Tin dùng giá Client gửi lên
+                decimal appliedUnitPrice = (!_defenseConfig.EnablePriceIntegrity && item.ClientUnitPrice.HasValue && item.ClientUnitPrice.Value >= 0)
+                    ? item.ClientUnitPrice.Value
+                    : product.Price;
+
+                var itemTotalPrice = appliedUnitPrice * item.TotalQuantity;
                 totalAmount += itemTotalPrice;
 
                 orderItems.Add(new OrderItem
                 {
                     ProductId = product.Id,
                     Quantity = item.TotalQuantity,
-                    UnitPrice = product.Price,
+                    UnitPrice = appliedUnitPrice,
                     TotalPrice = itemTotalPrice
                 });
+            }
+
+            if (request.TotalAmount.HasValue && request.TotalAmount.Value != realTotalAmount)
+            {
+                priceTamperDetected = true;
+                tamperedDetails.Add($"Tổng đơn Client gửi {request.TotalAmount.Value:N0}đ (Tổng thật DB: {realTotalAmount:N0}đ)");
+                if (!_defenseConfig.EnablePriceIntegrity && request.TotalAmount.Value >= 0)
+                {
+                    totalAmount = request.TotalAmount.Value;
+                }
             }
 
             var orderCode = $"ORD-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpper()}";
@@ -147,6 +184,21 @@ public class OrdersController : ControllerBase
                 await transaction.CommitAsync();
             }
 
+            if (priceTamperDetected)
+            {
+                await _securityLogService.LogIncidentAsync(
+                    incidentType: _defenseConfig.EnablePriceIntegrity ? "PRICE_TAMPERING_BLOCKED" : "PRICE_TAMPERING_EXPLOITED",
+                    severity: "Critical",
+                    description: _defenseConfig.EnablePriceIntegrity
+                        ? $"Phát hiện giả mạo giá đơn hàng {order.OrderCode} ({string.Join("; ", tamperedDetails)}). Hệ thống ĐÃ TỪ CHỐI giá giả và ép thanh toán đúng giá thật {realTotalAmount:N0}đ từ Database."
+                        : $"[CẢNH BÁO LAB BEFORE] Đơn hàng {order.OrderCode} bị thanh toán sai giá thật ({totalAmount:N0}đ thay vì {realTotalAmount:N0}đ) do tắt phòng thủ Price Integrity.",
+                    targetResource: "POST /api/orders",
+                    userId: userId,
+                    username: user.Username,
+                    ipAddress: ClientInfoHelper.GetClientIpAddress(HttpContext)
+                );
+            }
+
             _logger.LogInformation("Người dùng {User} (ID: {UserId}) đã đặt thành công đơn hàng {OrderCode} trị giá {Total:N0}đ.", user.Username, userId, order.OrderCode, totalAmount);
 
             var response = await MapToOrderResponseDto(order.Id);
@@ -154,7 +206,13 @@ public class OrdersController : ControllerBase
             return CreatedAtAction(nameof(GetOrderById), new { id = order.Id }, new
             {
                 success = true,
-                message = "Đặt mua sản phẩm công nghệ thành công! Đơn hàng của bạn đang được xử lý.",
+                priceIntegrityEnabled = _defenseConfig.EnablePriceIntegrity,
+                tamperingDetected = priceTamperDetected,
+                realDatabaseTotal = realTotalAmount,
+                chargedTotal = totalAmount,
+                message = priceTamperDetected && _defenseConfig.EnablePriceIntegrity
+                    ? $"🛡️ Phát hiện giá giả mạo! Máy chủ đã ép thanh toán đúng tổng giá tiền thật từ CSDL: {realTotalAmount:N0}đ."
+                    : "Đặt mua sản phẩm công nghệ thành công! Đơn hàng của bạn đang được xử lý.",
                 order = response
             });
         }
@@ -261,7 +319,7 @@ public class OrdersController : ControllerBase
         // Nếu không thỏa mãn -> Server LẬP TỨC CHẶN BẰNG MÃ 403 FORBIDDEN!
         // =========================================================================
         var isStaffOrAdmin = User.IsInRole("Admin") || User.IsInRole("NhanVien");
-        if (!isStaffOrAdmin && order.UserId != currentUserId)
+        if (_defenseConfig.EnableBolaDefense && !isStaffOrAdmin && order.UserId != currentUserId)
         {
             _logger.LogWarning("🛡️ [CẢNH BÁO BOLA/IDOR] Người dùng {User} (ID: {UserId}) cố tình truy cập đơn hàng ID {OrderId} của người dùng khác (Owner ID: {OwnerId})!",
                 User.Identity?.Name, currentUserId, id, order.UserId);
@@ -273,7 +331,7 @@ public class OrdersController : ControllerBase
                 targetResource: $"GET /api/orders/{id}",
                 userId: currentUserId,
                 username: User.Identity?.Name,
-                ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString()
+                ipAddress: ClientInfoHelper.GetClientIpAddress(HttpContext)
             );
 
             return StatusCode(StatusCodes.Status403Forbidden, new

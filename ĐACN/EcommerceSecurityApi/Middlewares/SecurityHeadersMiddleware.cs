@@ -1,19 +1,28 @@
+using EcommerceSecurityApi.Services;
+
 namespace EcommerceSecurityApi.Middlewares;
 
 public class SecurityHeadersMiddleware
 {
     private readonly RequestDelegate _next;
+    private readonly ISecurityDefenseConfig _defenseConfig;
 
-    public SecurityHeadersMiddleware(RequestDelegate next)
+    public SecurityHeadersMiddleware(RequestDelegate next, ISecurityDefenseConfig defenseConfig)
     {
         _next = next;
+        _defenseConfig = defenseConfig;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
-        // Chèn các Security Headers chuẩn OWASP trước khi gửi phản hồi về client
+        // Chèn các Security Headers chuẩn OWASP trước khi gửi phản hồi về client (khi bật EnableSecurityHeaders)
         context.Response.OnStarting(() =>
         {
+            if (!_defenseConfig.EnableSecurityHeaders)
+            {
+                return Task.CompletedTask;
+            }
+
             var headers = context.Response.Headers;
 
             // 1. Chống MIME-type Sniffing (OWASP API8:2023)
