@@ -35,14 +35,13 @@ public static class DbInitializer
             await context.SaveChangesAsync();
         }
 
-        // 3. Seed Users
-        if (!await context.Users.AnyAsync())
-        {
-            var adminRole = await context.Roles.FirstAsync(r => r.Name == "Admin");
-            var staffRole = await context.Roles.FirstAsync(r => r.Name == "NhanVien");
-            var customerRole = await context.Roles.FirstAsync(r => r.Name == "KhachHang");
+        // 3. Seed Users cơ bản (Admin & Nhân viên)
+        var adminRole = await context.Roles.FirstOrDefaultAsync(r => r.Name == "Admin");
+        var staffRole = await context.Roles.FirstOrDefaultAsync(r => r.Name == "NhanVien");
+        var customerRole = await context.Roles.FirstOrDefaultAsync(r => r.Name == "KhachHang");
 
-            // Seed Admin User
+        if (!await context.Users.AnyAsync(u => u.Username == "admin") && adminRole != null)
+        {
             var adminUser = new User
             {
                 Username = "admin",
@@ -55,8 +54,11 @@ public static class DbInitializer
             await context.Users.AddAsync(adminUser);
             await context.SaveChangesAsync();
             await context.UserRoles.AddAsync(new UserRole { UserId = adminUser.Id, RoleId = adminRole.Id });
+            await context.SaveChangesAsync();
+        }
 
-            // Seed Staff User
+        if (!await context.Users.AnyAsync(u => u.Username == "nhanvien") && staffRole != null)
+        {
             var staffUser = new User
             {
                 Username = "nhanvien",
@@ -72,7 +74,40 @@ public static class DbInitializer
             await context.SaveChangesAsync();
         }
 
-        // Xóa 2 tài khoản khách hàng mẫu nếu còn tồn tại trong database theo yêu cầu
+        // Seed thêm các tài khoản Khách hàng mẫu phục vụ demo (mật khẩu chung: 123456)
+        if (customerRole != null)
+        {
+            var demoCustomers = new[]
+            {
+                ("user1", "minhanh@techsec.com", "Nguyễn Minh Anh", "0901112201"),
+                ("user2", "quocbao@techsec.com", "Trần Quốc Bảo", "0902223302"),
+                ("user3", "thaovy@techsec.com", "Lê Thảo Vy", "0903334403"),
+                ("attacker_kali", "attacker@kali.local", "Kali Attacker (Red Team)", "0909998887")
+            };
+
+            foreach (var (uname, email, fullName, phone) in demoCustomers)
+            {
+                if (!await context.Users.AnyAsync(u => u.Username == uname))
+                {
+                    var cust = new User
+                    {
+                        Username = uname,
+                        Email = email,
+                        FullName = fullName,
+                        PhoneNumber = phone,
+                        PasswordHash = BCrypt.Net.BCrypt.HashPassword("123456"),
+                        IsActive = true,
+                        CreatedAt = DateTime.UtcNow.AddMinutes(-30)
+                    };
+                    await context.Users.AddAsync(cust);
+                    await context.SaveChangesAsync();
+                    await context.UserRoles.AddAsync(new UserRole { UserId = cust.Id, RoleId = customerRole.Id });
+                    await context.SaveChangesAsync();
+                }
+            }
+        }
+
+        // Xóa 2 tài khoản khách hàng cũ nếu còn tồn tại trong database
         var existingTestUsers = await context.Users
             .Where(u => u.Username == "khachhang" || u.Username == "otaku_vip")
             .ToListAsync();
@@ -238,37 +273,100 @@ public static class DbInitializer
             await context.SaveChangesAsync();
         }
 
-        // 6. Seed Sample Order (Đơn hàng mẫu thuộc tài khoản Admin/Nội bộ phục vụ thử nghiệm BOLA)
-        if (!await context.Orders.AnyAsync())
+        // 6. Seed Sample Orders (Đơn hàng Admin #1 + Đơn hàng nhiều món cho từng tài khoản người dùng mẫu)
+        var allProducts = await context.Products.OrderBy(p => p.Id).ToListAsync();
+        if (allProducts.Count >= 5)
         {
-            var adminUser = await context.Users.FirstAsync(u => u.Username == "admin");
-            var macbook = await context.Products.FirstAsync(p => p.Name.Contains("MacBook"));
-
-            var sampleOrder = new Order
+            async Task EnsureOrderAsync(
+                string orderCode,
+                string username,
+                string customerName,
+                string phone,
+                string address,
+                string notes,
+                string status,
+                int daysAgo,
+                params (Product prod, int qty)[] lines)
             {
-                OrderCode = "ORD-SEC-001",
-                UserId = adminUser.Id,
-                CustomerName = "Đơn Hàng Mẫu Hệ Thống (Admin)",
-                PhoneNumber = "0988889999",
-                ShippingAddress = "Trụ sở TechSec Store, 123 Lê Lợi, Quận 1, TP.HCM",
-                Notes = "Đơn hàng nội bộ công ty - Dùng để thử nghiệm bảo mật BOLA/IDOR",
-                Status = "Processing",
-                OrderDate = DateTime.UtcNow.AddDays(-1),
-                TotalAmount = macbook.Price,
-                OrderItems = new List<OrderItem>
-                {
-                    new OrderItem
-                    {
-                        ProductId = macbook.Id,
-                        Quantity = 1,
-                        UnitPrice = macbook.Price,
-                        TotalPrice = macbook.Price
-                    }
-                }
-            };
+                if (await context.Orders.AnyAsync(o => o.OrderCode == orderCode)) return;
+                var owner = await context.Users.FirstOrDefaultAsync(u => u.Username == username);
+                if (owner == null) return;
 
-            await context.Orders.AddAsync(sampleOrder);
-            await context.SaveChangesAsync();
+                decimal total = 0;
+                var items = new List<OrderItem>();
+                foreach (var (prod, qty) in lines)
+                {
+                    var lineTotal = prod.Price * qty;
+                    total += lineTotal;
+                    items.Add(new OrderItem
+                    {
+                        ProductId = prod.Id,
+                        Quantity = qty,
+                        UnitPrice = prod.Price,
+                        TotalPrice = lineTotal
+                    });
+                }
+
+                await context.Orders.AddAsync(new Order
+                {
+                    OrderCode = orderCode,
+                    UserId = owner.Id,
+                    CustomerName = customerName,
+                    PhoneNumber = phone,
+                    ShippingAddress = address,
+                    Notes = notes,
+                    Status = status,
+                    OrderDate = DateTime.UtcNow.AddDays(-daysAgo),
+                    TotalAmount = total,
+                    OrderItems = items
+                });
+                await context.SaveChangesAsync();
+            }
+
+            var pMacbook = allProducts.FirstOrDefault(p => p.Name.Contains("MacBook")) ?? allProducts[0];
+            var pIphone = allProducts.FirstOrDefault(p => p.Name.Contains("iPhone")) ?? allProducts[1];
+            var pSony = allProducts.FirstOrDefault(p => p.Name.Contains("Sony")) ?? allProducts[2];
+            var pKeychron = allProducts.FirstOrDefault(p => p.Name.Contains("Keychron")) ?? allProducts[3];
+            var pLogitech = allProducts.FirstOrDefault(p => p.Name.Contains("Logitech")) ?? allProducts[4];
+            var pMonitor = allProducts.FirstOrDefault(p => p.Name.Contains("OLED")) ?? allProducts[5 % allProducts.Count];
+            var pWatch = allProducts.FirstOrDefault(p => p.Name.Contains("Watch")) ?? allProducts[6 % allProducts.Count];
+            var pIpad = allProducts.FirstOrDefault(p => p.Name.Contains("iPad")) ?? allProducts[7 % allProducts.Count];
+            var pMarshall = allProducts.FirstOrDefault(p => p.Name.Contains("Marshall")) ?? allProducts[8 % allProducts.Count];
+
+            await EnsureOrderAsync("ORD-SEC-001", "admin", "Đơn Hàng Mẫu Hệ Thống (Admin)", "0988889999",
+                "Trụ sở TechSec Store, 123 Lê Lợi, Quận 1, TP.HCM",
+                "Đơn hàng nội bộ công ty - Dùng để thử nghiệm bảo mật BOLA/IDOR", "Processing", 5,
+                (pMacbook, 1));
+
+            await EnsureOrderAsync("ORD-KH-101", "user1", "Nguyễn Minh Anh", "0901112201",
+                "475A Điện Biên Phủ, Bình Thạnh, TP.HCM",
+                "Giao giờ hành chính - Đơn 2 sản phẩm", "Completed", 4,
+                (pIphone, 1), (pSony, 1));
+
+            await EnsureOrderAsync("ORD-KH-102", "user1", "Nguyễn Minh Anh", "0901112201",
+                "475A Điện Biên Phủ, Bình Thạnh, TP.HCM",
+                "Bộ Gaming Gear làm việc", "Pending", 2,
+                (pKeychron, 1), (pLogitech, 2));
+
+            await EnsureOrderAsync("ORD-KH-201", "user2", "Trần Quốc Bảo", "0902223302",
+                "10/80C Song Hành Xa Lộ Hà Nội, Thủ Đức, TP.HCM",
+                "Kiểm tra kỹ niêm phong màn hình", "Processing", 3,
+                (pMonitor, 1), (pMarshall, 1));
+
+            await EnsureOrderAsync("ORD-KH-202", "user2", "Trần Quốc Bảo", "0902223302",
+                "10/80C Song Hành Xa Lộ Hà Nội, Thủ Đức, TP.HCM",
+                "Gọi trước khi giao 15 phút", "Pending", 1,
+                (pWatch, 1));
+
+            await EnsureOrderAsync("ORD-KH-301", "user3", "Lê Thảo Vy", "0903334403",
+                "227 Nguyễn Văn Cừ, Quận 5, TP.HCM",
+                "Combo học tập & nghe nhạc", "Completed", 2,
+                (pIpad, 1), (pSony, 1));
+
+            await EnsureOrderAsync("ORD-RED-401", "attacker_kali", "Kali Attacker (Red Team)", "0909998887",
+                "Phòng Lab Kiểm Thử An Ninh Mạng",
+                "Đơn hàng hợp lệ thuộc sở hữu của attacker_kali", "Pending", 0,
+                (pLogitech, 1));
         }
     }
 }
