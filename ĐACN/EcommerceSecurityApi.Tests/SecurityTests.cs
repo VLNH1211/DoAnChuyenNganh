@@ -351,4 +351,77 @@ public class SecurityTests : IClassFixture<CustomWebApplicationFactory>
             await adminClient.PostAsync("/api/admin/security-switches/preset?enabled=true", null);
         }
     }
+
+    // =========================================================================
+    // TEST CASE 11: Kiểm chứng BFLA Trước / Sau đối với Đọc trộm doanh thu, List đơn và Thêm/Sửa sản phẩm
+    // =========================================================================
+    [Fact]
+    public async Task Test11_BeforeAfterLabSwitches_TogglesBflaDefense_OnStatsOrdersAndProducts()
+    {
+        var adminToken = GenerateToken(50, "admin_tester", new[] { "Admin" });
+        var attackerToken = GenerateToken(10, "customer1", new[] { "KhachHang" });
+
+        using var adminClient = _factory.CreateClient();
+        adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        using var attackerClient = _factory.CreateClient();
+        attackerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", attackerToken);
+
+        int categoryId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            categoryId = await db.Categories.Select(c => c.Id).FirstAsync();
+        }
+
+        try
+        {
+            // 1. BEFORE: Tắt phòng thủ BFLA -> Khách hàng đọc trộm doanh thu, tất cả đơn & thêm/sửa sản phẩm
+            var disableRes = await adminClient.PutAsJsonAsync("/api/admin/security-switches", new { enableBflaDefense = false });
+            Assert.Equal(HttpStatusCode.OK, disableRes.StatusCode);
+
+            var statsBefore = await attackerClient.GetAsync("/api/orders/stats");
+            Assert.Equal(HttpStatusCode.OK, statsBefore.StatusCode);
+
+            var allOrdersBefore = await attackerClient.GetAsync("/api/orders");
+            Assert.Equal(HttpStatusCode.OK, allOrdersBefore.StatusCode);
+
+            var createProdBefore = await attackerClient.PostAsJsonAsync("/api/products", new
+            {
+                name = "BFLA Test Product",
+                brand = "TestBrand",
+                price = 10000m,
+                stock = 10,
+                categoryId = categoryId
+            });
+            Assert.Equal(HttpStatusCode.Created, createProdBefore.StatusCode);
+            var createdJson = await createProdBefore.Content.ReadFromJsonAsync<JsonElement>();
+            int newProdId = createdJson.GetProperty("id").GetInt32();
+
+            var updateProdBefore = await attackerClient.PutAsJsonAsync($"/api/products/{newProdId}", new
+            {
+                name = "BFLA Test Product Updated",
+                brand = "TestBrand",
+                price = 2000m,
+                stock = 99,
+                categoryId = categoryId
+            });
+            Assert.Equal(HttpStatusCode.OK, updateProdBefore.StatusCode);
+
+            // 2. AFTER: Bật lại phòng thủ BFLA -> Toàn bộ hành động đọc trộm và thêm/sửa/xóa đều bị chặn 403 BFLA_FORBIDDEN
+            var enableRes = await adminClient.PutAsJsonAsync("/api/admin/security-switches", new { enableBflaDefense = true });
+            Assert.Equal(HttpStatusCode.OK, enableRes.StatusCode);
+
+            Assert.Equal(HttpStatusCode.Forbidden, (await attackerClient.GetAsync("/api/orders/stats")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await attackerClient.GetAsync("/api/orders")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await attackerClient.DeleteAsync($"/api/products/{newProdId}")).StatusCode);
+
+            // Dọn sản phẩm test bằng Admin
+            await adminClient.DeleteAsync($"/api/products/{newProdId}");
+        }
+        finally
+        {
+            await adminClient.PostAsync("/api/admin/security-switches/preset?enabled=true", null);
+        }
+    }
 }

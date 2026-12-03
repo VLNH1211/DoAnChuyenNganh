@@ -146,7 +146,9 @@ builder.Services.AddAuthentication(options =>
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("AdminBflaPolicy", policy =>
-        policy.Requirements.Add(new ConfigurableAdminBflaRequirement()));
+        policy.Requirements.Add(new ConfigurableAdminBflaRequirement("Admin")));
+    options.AddPolicy("StaffOrAdminBflaPolicy", policy =>
+        policy.Requirements.Add(new ConfigurableAdminBflaRequirement("Admin", "NhanVien")));
 });
 
 // 4.1 Cấu hình Chống Brute-force & Spam API bằng Rate Limiting (OWASP API4:2023)

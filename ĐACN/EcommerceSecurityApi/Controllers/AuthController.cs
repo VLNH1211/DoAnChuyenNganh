@@ -181,7 +181,7 @@ public class AuthController : ControllerBase
     /// <summary>
     /// API Kiểm tra phân quyền: Quản trị viên hoặc Nhân viên mới có quyền truy cập
     /// </summary>
-    [Authorize(Roles = "Admin,NhanVien")]
+    [Authorize(Policy = "StaffOrAdminBflaPolicy")]
     [HttpGet("staff-only")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

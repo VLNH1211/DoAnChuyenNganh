@@ -3,7 +3,15 @@ using Microsoft.AspNetCore.Authorization;
 
 namespace EcommerceSecurityApi.Helpers;
 
-public class ConfigurableAdminBflaRequirement : IAuthorizationRequirement { }
+public class ConfigurableAdminBflaRequirement : IAuthorizationRequirement
+{
+    public string[] AllowedRoles { get; }
+
+    public ConfigurableAdminBflaRequirement(params string[] allowedRoles)
+    {
+        AllowedRoles = allowedRoles.Length > 0 ? allowedRoles : new[] { "Admin" };
+    }
+}
 
 /// <summary>
 /// Authorization Handler phục vụ kiểm chứng BFLA (OWASP API5:2023) ở cả 2 chế độ Trước (Tắt BFLA) và Sau (Bật BFLA).
@@ -33,8 +41,8 @@ public class ConfigurableAdminBflaHandler : AuthorizationHandler<ConfigurableAdm
             return Task.CompletedTask;
         }
 
-        // Chế độ AFTER (Mặc định An toàn): Bắt buộc phải có vai trò Admin
-        if (context.User.IsInRole("Admin"))
+        // Chế độ AFTER (Mặc định An toàn): Bắt buộc phải thuộc danh sách vai trò được phép
+        if (requirement.AllowedRoles.Any(role => context.User.IsInRole(role)))
         {
             context.Succeed(requirement);
         }

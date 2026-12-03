@@ -117,7 +117,7 @@ public class ProductsController : ControllerBase
     /// Thêm sản phẩm công nghệ mới vào cửa hàng (Chỉ Quản trị viên Admin hoặc Nhân viên NhanVien)
     /// </summary>
     [HttpPost]
-    [Authorize(Roles = "Admin,NhanVien")]
+    [Authorize(Policy = "StaffOrAdminBflaPolicy")]
     [ProducesResponseType(typeof(ProductDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -179,7 +179,7 @@ public class ProductsController : ControllerBase
     /// Cập nhật giá bán, tồn kho hoặc thông số kỹ thuật sản phẩm (Admin hoặc NhanVien)
     /// </summary>
     [HttpPut("{id}")]
-    [Authorize(Roles = "Admin,NhanVien")]
+    [Authorize(Policy = "StaffOrAdminBflaPolicy")]
     [ProducesResponseType(typeof(ProductDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

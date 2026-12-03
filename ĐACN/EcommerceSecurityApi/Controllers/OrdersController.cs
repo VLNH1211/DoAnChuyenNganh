@@ -378,7 +378,7 @@ public class OrdersController : ControllerBase
     /// Xem toàn bộ đơn hàng trong tiệm (Chỉ Quản trị viên và Nhân viên)
     /// </summary>
     [HttpGet]
-    [Authorize(Roles = "Admin,NhanVien")]
+    [Authorize(Policy = "StaffOrAdminBflaPolicy")]
     [ProducesResponseType(typeof(List<OrderResponseDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetAllOrders([FromQuery] string? status)
@@ -523,7 +523,7 @@ public class OrdersController : ControllerBase
     /// Thống kê doanh thu và đơn hàng (CHỈ DUY NHẤT ADMIN)
     /// </summary>
     [HttpGet("stats")]
-    [Authorize(Roles = "Admin")]
+    [Authorize(Policy = "AdminBflaPolicy")]
     [ProducesResponseType(typeof(OrderStatsDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetOrderStats()
